@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).parents[1] / "custom_components/enea"
 
@@ -46,6 +46,31 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(readings[0]["start"].hour, 11)
         with self.assertRaises(ValueError):
             client._parse_json_data({})
+
+
+class DateResponseTests(unittest.IsolatedAsyncioTestCase):
+    def client(self, records):
+        api = load_api()
+        client = object.__new__(api.EneaApiClient)
+        client._ensure_session = lambda: None
+        client._is_logged_in = True
+        client._point_of_delivery_id = "test"
+        client._fetch_json_data = AsyncMock(return_value=records)
+        return api, client
+
+    async def test_clamped_day_is_reported_instead_of_imported(self):
+        api, client = self.client([{"dateFrom": "2022-07-01T00:00:00", "aecasb": 1}])
+        with self.assertRaises(api.EneaDateOutOfRange) as error:
+            await client._async_download_csv("20.12.2019")
+        self.assertEqual(error.exception.returned.isoformat(), "2022-07-01")
+
+    async def test_multiple_returned_dates_are_rejected(self):
+        api, client = self.client([
+            {"dateFrom": "2022-07-01T23:00:00", "aecasb": 1},
+            {"dateFrom": "2022-07-02T00:00:00", "aecasb": 1},
+        ])
+        with self.assertRaises(ValueError):
+            await client._async_download_csv("01.07.2022")
 
 
 class FakeJar:

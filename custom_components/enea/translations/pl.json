@@ -22,7 +22,18 @@
         "title": "Import historii",
         "description": "Przelicz statystyki do wczoraj, włącznie z istniejącymi godzinami. Najpierw wykonaj kopię bazy recorder.",
         "data": {"start_date": "Data początkowa (RRRR-MM-DD)"}
+      },
+      "historical_success": {
+        "title": "Import zakończony",
+        "description": "Statystyki historyczne zostały zaimportowane."
+      },
+      "historical_failed": {
+        "title": "Import nie powiódł się",
+        "description": "Nie udało się zaimportować historii. Sprawdź szczegóły w dzienniku Home Assistant."
       }
+    },
+    "progress": {
+      "import_history": "Trwa import historii, od najstarszych dni. Każdy dzień jest od razu zapisywany; przerwany import można wznowić."
     },
     "error": {
       "invalid_date": "Podaj prawidłową datę wcześniejszą niż dzisiaj, w formacie RRRR-MM-DD.",

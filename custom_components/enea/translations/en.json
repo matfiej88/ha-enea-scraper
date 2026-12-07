@@ -22,7 +22,18 @@
         "title": "Import historical data",
         "description": "Rebuild statistics through yesterday, including existing hours. Back up your recorder database first.",
         "data": {"start_date": "Start date (YYYY-MM-DD)"}
+      },
+      "historical_success": {
+        "title": "Import complete",
+        "description": "Historical statistics have been imported."
+      },
+      "historical_failed": {
+        "title": "Import failed",
+        "description": "Historical import failed. Check the Home Assistant logs for details."
       }
+    },
+    "progress": {
+      "import_history": "Importing historical data, oldest days first. Each day is saved immediately; an interrupted import can be resumed."
     },
     "error": {
       "invalid_date": "Enter a valid date before today in YYYY-MM-DD format.",

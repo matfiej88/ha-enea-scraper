@@ -75,7 +75,9 @@ class EneaDataUpdateCoordinator(DataUpdateCoordinator):
                     last = datetime.datetime.fromtimestamp(timestamp, TIMEZONE)
                 else:
                     last = timestamp.astimezone(TIMEZONE)
-                starts.append(last.date())
+                # Revisit the previous day as well, so delayed readings can
+                # replace placeholders from older versions of the integration.
+                starts.append(last.date() - timedelta(days=1))
             else:
                 starts.append(today - timedelta(days=7))
         if not starts:

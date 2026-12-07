@@ -27,6 +27,12 @@ W opcjach integracji wybierz **Import Historical Data** i podaj datę początkow
 w formacie `YYYY-MM-DD`, nie późniejszą niż początek danych na koncie. Domyślna
 data `2019-12-20` pochodzi z oryginalnego skryptu pobierania i można ją zmienić.
 Import może trwać długo: portal jest odpytywany osobno o każdy dzień.
+Import jest wykonywany od najstarszego dostępnego dnia do najnowszego. Okno
+pokazuje postęp, a po każdym dniu statystyki są zapisywane. Jeżeli import
+zostanie przerwany, uruchom go ponownie z tą samą datą: wznowi od kolejnego
+zapisanego dnia. Po zakończeniu pojawi się komunikat o sukcesie albo błędzie.
+Jeśli Enea zamiast wybranej starszej daty zwraca pierwszy dostępny dzień,
+integracja przeskakuje do tego dnia i pobiera go ponownie tylko raz.
 
 **Przed importem wykonaj kopię bazy recorder.** Import przelicza i nadpisuje
 istniejące godzinowe statystyki obu liczników Enea w pobranym zakresie, usuwając
@@ -36,11 +42,10 @@ suma pozostaje punktem odniesienia, a poprzednie są przeliczane wstecz. Kolejne
 dzienne importy kontynuują ostatnią sumę. Wcześniejsze sumy mogą być ujemne,
 ponieważ są to wartości umowne, a zużycie wylicza się z różnic między nimi.
 
-Jeżeli wcześniejsze statystyki są poza zakresem importu, zakres musi zaczynać
-się godzinę po ostatniej z nich. Import zostaje odrzucony, jeśli istnieją nowsze
-statystyki poza pobranym zakresem albo w pobranych danych brakuje godzin lub
-całych dni. Opóźniony ostatni dzień zostanie pobrany później. Sprawdź dane w
-eBOK, wybierz wcześniejszą datę i ponów import.
+Istniejące nowsze sumy są w razie potrzeby przesuwane o stałą wartość, aby
+zachować ciągłość; różnice między nimi pozostają niezmienione. Brakujące
+pomiary nie są zastępowane zerami, a import przechodzi do następnego dnia.
+Opóźnione dane można następnie pobrać w kolejnej aktualizacji.
 Oba liczniki są sprawdzane przed zapisem, ale zapisy w recorderze odbywają się
 osobno; w razie awarii w trakcie zapisu jeden mógł zostać zaimportowany.
 

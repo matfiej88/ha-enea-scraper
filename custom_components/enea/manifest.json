@@ -8,5 +8,5 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/matfiej88/ha-enea-scraper/issues",
   "requirements": ["aiohttp", "beautifulsoup4"],
-  "version": "1.8.6"
+  "version": "1.8.7"
 }

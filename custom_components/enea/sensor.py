@@ -1,8 +1,9 @@
 """Energy statistics sensors for Enea."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
+import math
 
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import StatisticMeanType, StatisticMetaData
@@ -13,7 +14,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .statistics import build_statistics
+from .statistics import build_statistics, later_statistics_adjustment
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -69,9 +70,16 @@ class EneaBaseSensor(CoordinatorEntity, SensorEntity):
             recorder = get_instance(self.hass)
             # Recorder imports are queued, so wait before reading or releasing the lock.
             await recorder.async_block_till_done()
-            statistics = await self.async_prepare_statistics(statistic_id, daily_data_dict)
-            self.async_write_statistics(statistic_id, statistics)
-            await recorder.async_block_till_done()
+            for day in sorted(daily_data_dict):
+                readings = daily_data_dict[day]
+                if not readings:
+                    continue
+                # Revisit overlapping days too: older versions could have
+                # recorded zero placeholders before Enea published the data.
+                statistics, adjustment = await self.async_prepare_day(statistic_id, readings)
+                self.async_write_day(statistic_id, statistics, adjustment)
+                await recorder.async_block_till_done()
+                await self.async_verify_day(statistic_id, statistics, adjustment)
 
     async def async_prepare_statistics(self, statistic_id, daily_data_dict, *, rebuild=False):
         """Prepare and validate an import without writing to the recorder."""
@@ -85,6 +93,82 @@ class EneaBaseSensor(CoordinatorEntity, SensorEntity):
             {statistic_id}, "hour", {"energy": "kWh"}, {"sum"},
         )
         return build_statistics(readings, existing.get(statistic_id, []), self._data_key, rebuild=rebuild)
+
+    async def async_prepare_day(self, statistic_id, readings):
+        """Prepare one day's import and the offset for any later statistics."""
+        recorder = get_instance(self.hass)
+        first = min(reading["start"].astimezone(timezone.utc) for reading in readings)
+        last = max(reading["start"].astimezone(timezone.utc) for reading in readings)
+
+        async def query(start, end):
+            data = await recorder.async_add_executor_job(
+                statistics_during_period, self.hass, start, end,
+                {statistic_id}, "hour", {"energy": "kWh"}, {"sum"},
+            )
+            return data.get(statistic_id, [])
+
+        context = await query(first - timedelta(days=2), last + timedelta(hours=1))
+        if not any(row["start"] < first.timestamp() for row in context):
+            older = await query(datetime(1970, 1, 1, tzinfo=timezone.utc), first)
+            if older:
+                context.insert(0, older[-1])
+        # Find only the next later statistic, without loading years of future
+        # hourly rows for every imported day.
+        search_start = last + timedelta(hours=1)
+        limit = max(search_start, datetime.now(timezone.utc) + timedelta(days=1))
+        window_days = 7
+        later = []
+        while search_start < limit:
+            search_end = min(search_start + timedelta(days=window_days), limit)
+            later = await query(search_start, search_end)
+            if later:
+                break
+            search_start = search_end
+            window_days *= 2
+        if not later:
+            later = await query(search_start, None)
+        if later:
+            context.append(later[0])
+
+        statistics = build_statistics(readings, context, self._data_key, rebuild=True)
+        adjustment = later_statistics_adjustment(statistics, context)
+        return statistics, adjustment
+
+    @callback
+    def async_write_day(self, statistic_id, statistics, adjustment):
+        """Queue one day and adjust the later cumulative sums if necessary."""
+        self.async_write_statistics(statistic_id, statistics)
+        if adjustment:
+            start, delta = adjustment
+            get_instance(self.hass).async_adjust_statistics(statistic_id, start, delta, "kWh")
+
+    async def async_verify_day(self, statistic_id, statistics, adjustment):
+        """Verify recorder writes before marking this day as completed."""
+        if not statistics:
+            return
+        recorder = get_instance(self.hass)
+        first = statistics[0]["start"]
+        last = statistics[-1]["start"]
+        result = await recorder.async_add_executor_job(
+            statistics_during_period, self.hass, first, last + timedelta(hours=1),
+            {statistic_id}, "hour", {"energy": "kWh"}, {"sum"},
+        )
+        recorded = {row["start"]: row.get("sum") for row in result.get(statistic_id, [])}
+        for statistic in statistics:
+            value = recorded.get(statistic["start"].timestamp())
+            if value is None or not math.isclose(value, statistic["sum"], rel_tol=0, abs_tol=1e-6):
+                raise RuntimeError(f"Recorder failed to save statistics for {statistic_id}")
+        if adjustment:
+            start, _ = adjustment
+            result = await recorder.async_add_executor_job(
+                statistics_during_period, self.hass, start, start + timedelta(hours=1),
+                {statistic_id}, "hour", {"energy": "kWh"}, {"sum"},
+            )
+            rows = result.get(statistic_id, [])
+            if not rows or rows[0].get("sum") is None or not math.isclose(
+                rows[0]["sum"], statistics[-1]["sum"], rel_tol=0, abs_tol=1e-6
+            ):
+                raise RuntimeError(f"Recorder failed to align later statistics for {statistic_id}")
 
     @callback
     def async_write_statistics(self, statistic_id, statistics):

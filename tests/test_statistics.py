@@ -70,13 +70,84 @@ class StatisticsTests(unittest.TestCase):
         result = build_statistics([reading(1, 2), reading(2, 3)], [old(0, 100), old(1, 999)], "consumed", rebuild=True)
         self.assertEqual([row["sum"] for row in result], [102, 105])
 
-    def test_rebuild_checks_both_boundaries_and_gaps(self):
-        with self.assertRaises(ValueError):
-            build_statistics([reading(0, 1), reading(2, 1)], [], "consumed", rebuild=True)
-        with self.assertRaises(ValueError):
-            build_statistics([reading(1, 1)], [old(0, 5), old(2, 10)], "consumed", rebuild=True)
-        with self.assertRaises(ValueError):
-            build_statistics([reading(2, 1)], [old(0, 5)], "consumed", rebuild=True)
+    def test_rebuild_aligns_last_historical_sum_to_first_later_statistic(self):
+        readings = [reading(0, 1), reading(1, 2), reading(2, 3)]
+        existing = [old(1, 999), old(4, 20), old(5, 23)]
+        result = build_statistics(readings, existing, "consumed", rebuild=True)
+        self.assertEqual([row["sum"] for row in result], [15, 17, 20])
+        self.assertEqual(result[-1]["sum"], existing[1]["sum"])
+        self.assertTrue(all(row["start"].timestamp() < existing[1]["start"] for row in result))
+        future = build_statistics([reading(5, 3), reading(6, 4)], existing, "consumed")
+        self.assertEqual([row["sum"] for row in future], [27])
+
+    def test_rebuild_between_existing_boundaries_only_when_they_match(self):
+        result = build_statistics([reading(1, 2)], [old(0, 5), old(2, 7)], "consumed", rebuild=True)
+        self.assertEqual([row["sum"] for row in result], [7])
+
+    def test_historical_join_then_delayed_daily_data_repairs_boundary(self):
+        historic = [reading(0, 1), reading(1, 2), reading(2, 3)]
+        existing = [old(4, 20)]
+        imported = build_statistics(historic, existing, "consumed", rebuild=True)
+        self.assertEqual(imported[-1]["sum"], 20)
+        # Enea later supplies the previously unavailable hours 3 and 4.
+        daily = [reading(3, 1), reading(4, 2), reading(5, 3)]
+        updated = build_statistics(daily, [*imported, *existing], "consumed", rebuild=True)
+        self.assertEqual([row["sum"] for row in updated], [21, 23, 26])
+        self.assertEqual(updated[0]["sum"] - imported[-1]["sum"], 1)
+
+    def test_daily_rebuild_replaces_old_placeholder_when_data_arrives(self):
+        existing = [old(0, 100), old(1, 100)]
+        result = build_statistics([reading(1, 2), reading(2, 3)], existing, "consumed", rebuild=True)
+        self.assertEqual([row["sum"] for row in result], [102, 105])
+        repeated = build_statistics([reading(1, 2), reading(2, 3)], [old(0, 100), *result], "consumed", rebuild=True)
+        self.assertEqual(result, repeated)
+
+    def test_rebuild_imports_available_readings_despite_gaps(self):
+        result = build_statistics([reading(0, 1), reading(2, 1)], [], "consumed", rebuild=True)
+        self.assertEqual([row["sum"] for row in result], [1, 2])
+        self.assertEqual(len(result), 2)  # No fabricated reading for hour 1.
+
+    def test_adjustment_aligns_first_later_sum_and_preserves_later_deltas(self):
+        existing = [old(0, 5), old(2, 10), old(3, 12)]
+        result = build_statistics([reading(1, 1)], existing, "consumed", rebuild=True)
+        start, delta = module.later_statistics_adjustment(result, existing)
+        self.assertEqual(start, START + timedelta(hours=2))
+        self.assertEqual(delta, -4)
+        self.assertEqual(existing[1]["sum"] + delta, result[-1]["sum"])
+        self.assertEqual((existing[2]["sum"] + delta) - (existing[1]["sum"] + delta), 2)
+
+    def test_prior_anchor_can_be_separated_by_missing_hours(self):
+        result = build_statistics([reading(2, 1)], [old(0, 5)], "consumed", rebuild=True)
+        self.assertEqual([row["sum"] for row in result], [6])
+
+    def test_day_by_day_import_remains_aligned_and_can_retry(self):
+        existing = [old(6, 20), old(7, 22)]
+
+        def save_day(readings):
+            nonlocal existing
+            data = build_statistics(readings, existing, "consumed", rebuild=True)
+            adjustment = module.later_statistics_adjustment(data, existing)
+            replaced = {row["start"].timestamp() for row in data}
+            existing = [row for row in existing if row["start"] not in replaced]
+            existing.extend({"start": row["start"].timestamp(), "sum": row["sum"]} for row in data)
+            if adjustment:
+                start, delta = adjustment
+                for row in existing:
+                    if row["start"] >= start.timestamp():
+                        row["sum"] += delta
+            existing.sort(key=lambda row: row["start"])
+            return data
+
+        first = save_day([reading(0, 1), reading(1, 2), reading(2, 3)])
+        self.assertEqual(first[-1]["sum"], 20)
+        self.assertEqual(existing[-2]["sum"], 20)
+        second = save_day([reading(3, 1), reading(4, 2), reading(5, 3)])
+        self.assertEqual([row["sum"] for row in second], [21, 23, 26])
+        self.assertEqual(existing[-2]["sum"], 26)
+        self.assertEqual(existing[-1]["sum"] - existing[-2]["sum"], 2)
+        snapshot = [dict(row) for row in existing]
+        save_day([reading(3, 1), reading(4, 2), reading(5, 3)])
+        self.assertEqual(existing, snapshot)
 
     def test_rebuild_returned_uses_independent_anchor(self):
         result = build_statistics([reading(0, 1), reading(1, 2)], [old(1, 20)], "returned", rebuild=True)

@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urljoin, urlparse
 from yarl import URL
 
 from .const import TIMEZONE
+from .utils import EneaDateOutOfRange
 
 LOGIN_URL = "https://ebok.enea.pl/logowanie"
 METER_CHART_URL = "https://ebok.enea.pl/meter/summaryBalancingChart"
@@ -135,8 +136,11 @@ class EneaApiClient:
 
         readings = self._parse_json_data(json_data)
         expected_date = datetime.datetime.strptime(run_date, "%d.%m.%Y").date()
-        if any(reading["start"].astimezone(TIMEZONE).date() != expected_date for reading in readings):
-            raise ValueError(f"Enea returned readings outside {run_date}")
+        returned_dates = {reading["start"].astimezone(TIMEZONE).date() for reading in readings}
+        if returned_dates and returned_dates != {expected_date}:
+            if len(returned_dates) == 1:
+                raise EneaDateOutOfRange(expected_date, returned_dates.pop())
+            raise ValueError(f"Enea returned readings from multiple dates for {run_date}")
         return readings
 
     def _parse_json_data(self, json_data: list) -> list:

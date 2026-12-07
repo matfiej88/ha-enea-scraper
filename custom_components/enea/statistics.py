@@ -13,8 +13,7 @@ def _timestamp(value):
 def build_statistics(readings, existing, data_key, *, rebuild=False):
     """Prepend against a common hour and append after the last recorded hour.
 
-    Daily updates preserve existing statistics. A historical rebuild replaces the
-    covered hours and anchors them to the last existing sum where possible.
+    A rebuild replaces the covered hours and aligns them to existing sums.
     Neither mode invents readings for missing hours.
     """
     values = {}
@@ -77,23 +76,29 @@ def build_statistics(readings, existing, data_key, *, rebuild=False):
 
 def _rebuild_statistics(times, values, old):
     """Recalculate every imported hour, including previously recorded hours."""
-    if any(b - a != 3600 for a, b in zip(times, times[1:])):
-        raise ValueError("Historical data contains missing hourly readings")
-
     first, last = times[0], times[-1]
-    if any(timestamp > last for timestamp in old):
-        raise ValueError("Existing statistics extend beyond the imported history")
-
     prior = [timestamp for timestamp in old if timestamp < first]
+    later = [timestamp for timestamp in old if timestamp > last]
+    overlap = [timestamp for timestamp in old if first <= timestamp <= last]
+    if later and not prior:
+        # Enea can lag behind already-recorded statistics. Join the last
+        # historical hour to the first later total without changing that total
+        # or inventing measurements for the intervening hours.
+        anchor = min(later)
+        current = float(old[anchor])
+        backwards = [(last, current)]
+        for index in range(len(times) - 2, -1, -1):
+            current -= values[times[index + 1]]
+            backwards.append((times[index], current))
+        return _as_statistics(reversed(backwards))
+
     if prior:
         previous = max(prior)
-        if first - previous != 3600:
-            raise ValueError("Historical data does not follow the preceding statistic")
         current = float(old[previous])
-    elif old:
+    elif overlap:
         # Keep the latest recorded total fixed; replace any erroneous earlier
         # totals and fill gaps so future daily imports continue from this total.
-        anchor = max(old)
+        anchor = max(overlap)
         if anchor not in values:
             raise ValueError("Historical data does not overlap the latest existing statistic")
         anchor_index = times.index(anchor)
@@ -116,6 +121,21 @@ def _rebuild_statistics(times, values, old):
         current += values[timestamp]
         result.append((timestamp, current))
     return _as_statistics(result)
+
+
+def later_statistics_adjustment(statistics, existing):
+    """Join the first later total to the imported day, preserving later increments."""
+    if not statistics:
+        return None
+    last = _timestamp(statistics[-1]["start"])
+    later = [stat for stat in existing if _timestamp(stat["start"]) > last]
+    if not later:
+        return None
+    first_later = min(later, key=lambda stat: _timestamp(stat["start"]))
+    delta = statistics[-1]["sum"] - float(first_later["sum"])
+    if math.isclose(delta, 0, rel_tol=0, abs_tol=1e-6):
+        return None
+    return datetime.fromtimestamp(_timestamp(first_later["start"]), timezone.utc), delta
 
 
 def _as_statistics(result):

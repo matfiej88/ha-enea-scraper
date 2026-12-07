@@ -141,13 +141,11 @@ class EneaOptionsFlowHandler(config_entries.OptionsFlow):
                     if start_date >= datetime.datetime.now(TIMEZONE).date():
                         errors["start_date"] = "invalid_date"
                     else:
-                        try:
-                            await self._async_import_historical_data(start_date)
-                        except Exception:
-                            _LOGGER.exception("Historical Enea import failed")
-                            errors["base"] = "import_failed"
-                        else:
-                            return self.async_create_entry(title="", data={})
+                        self._historical_progress_percent = -1
+                        self._historical_task = self.hass.async_create_task(
+                            self._async_import_historical_data(start_date)
+                        )
+                        return await self.async_step_historical_progress()
 
         return self.async_show_form(
             step_id="historical_date",
@@ -165,6 +163,37 @@ class EneaOptionsFlowHandler(config_entries.OptionsFlow):
             vol.Required("start_date", default="2019-12-20"): str,
         })
 
+    async def async_step_historical_progress(self, user_input=None):
+        """Keep the options flow open while the import runs in the background."""
+        if not self._historical_task.done():
+            return self.async_show_progress(
+                step_id="historical_progress", progress_action="import_history",
+                progress_task=self._historical_task,
+            )
+        try:
+            self._historical_task.result()
+        except Exception:
+            _LOGGER.exception("Historical Enea import failed")
+            return self.async_show_progress_done(next_step_id="historical_failed")
+        return self.async_show_progress_done(next_step_id="historical_success")
+
+    async def async_step_historical_success(self, user_input=None):
+        if user_input is not None:
+            return self.async_create_entry(title="", data=dict(self.config_entry.options))
+        return self.async_show_form(step_id="historical_success", data_schema=vol.Schema({}))
+
+    async def async_step_historical_failed(self, user_input=None):
+        if user_input is not None:
+            return self.async_create_entry(title="", data=dict(self.config_entry.options))
+        return self.async_show_form(step_id="historical_failed", data_schema=vol.Schema({}))
+
+    def _update_historical_progress(self, fraction):
+        """Reserve the last five percent for validation and recorder writes."""
+        percent = int(fraction * 95)
+        if percent != self._historical_progress_percent:
+            self._historical_progress_percent = percent
+            self.async_update_progress(percent / 100)
+
     async def _async_force_reimport(self):
         """Recheck recent data without overwriting existing statistics."""
         today = datetime.datetime.now(TIMEZONE).date()
@@ -173,13 +202,79 @@ class EneaOptionsFlowHandler(config_entries.OptionsFlow):
         )
 
     async def _async_import_historical_data(self, start_date):
-        """Import historical data from the specified start date."""
-        today = datetime.datetime.now(TIMEZONE).date()
-        await self._async_refresh_data_for_period(
-            start_date, today - datetime.timedelta(days=1), rebuild=True
-        )
+        """Fetch and commit each day, resuming after an interrupted import."""
+        from homeassistant.components.recorder import get_instance
+        from homeassistant.helpers.storage import Store
+        from .entity_utils import find_enea_sensor_entities, get_entity_component_sensor
 
-    async def _async_refresh_data_for_period(self, start_date, end_date, *, rebuild=False):
+        today = datetime.datetime.now(TIMEZONE).date()
+        end_date = today - datetime.timedelta(days=1)
+        coordinator = self.hass.data["enea"][self.config_entry.entry_id]
+        store = Store(self.hass, 1, f"enea_history_{self.config_entry.entry_id}")
+        checkpoint = await store.async_load() or {}
+        ppe = self.config_entry.data.get(CONF_ID)
+        if checkpoint.get("start") != start_date.isoformat() or checkpoint.get("ppe") != ppe:
+            checkpoint = {}
+        try:
+            last_day = datetime.date.fromisoformat(checkpoint["last_day"])
+            first_day = datetime.date.fromisoformat(checkpoint["first_day"])
+            if last_day < first_day or first_day < start_date or last_day > end_date:
+                raise ValueError("Invalid checkpoint range")
+            resume = last_day + datetime.timedelta(days=1)
+        except (KeyError, TypeError, ValueError):
+            checkpoint = {}
+            first_day = None
+            resume = start_date
+
+        sensors = []
+        for entity_id in await find_enea_sensor_entities(self.hass, self.config_entry):
+            sensor = get_entity_component_sensor(self.hass, entity_id)
+            if not sensor or not hasattr(sensor, "async_prepare_day"):
+                raise ValueError(f"Could not find sensor object for {entity_id}")
+            sensors.append((entity_id, sensor))
+        if not sensors:
+            raise ValueError("No Enea sensors found in entity registry")
+
+        recorder = get_instance(self.hass)
+        async with coordinator.import_lock:
+            await recorder.async_block_till_done()
+
+            async def save_day(day, readings):
+                nonlocal first_day
+                plans = []
+                for entity_id, sensor in sensors:
+                    statistics, adjustment = await sensor.async_prepare_day(entity_id, readings)
+                    plans.append((entity_id, sensor, statistics, adjustment))
+                for entity_id, sensor, statistics, adjustment in plans:
+                    sensor.async_write_day(entity_id, statistics, adjustment)
+                await recorder.async_block_till_done()
+                for entity_id, sensor, statistics, adjustment in plans:
+                    await sensor.async_verify_day(entity_id, statistics, adjustment)
+                if first_day is None:
+                    first_day = day
+                # Checkpoint only after both recorder jobs have completed.
+                await store.async_save({
+                    "start": start_date.isoformat(), "ppe": ppe,
+                    "first_day": first_day.isoformat(), "last_day": day.isoformat(),
+                })
+
+            def progress(fraction):
+                if checkpoint and first_day is not None and resume <= end_date:
+                    completed = (resume - first_day).days
+                    remaining = (end_date - resume).days + 1
+                    fraction = (completed + fraction * remaining) / (completed + remaining)
+                self._update_historical_progress(fraction)
+
+            if resume <= end_date:
+                data = await coordinator.data_fetcher.fetch_for_date_range(
+                    resume, end_date, continue_on_empty=True,
+                    on_progress=progress, on_day=save_day,
+                )
+                if not data and not checkpoint:
+                    raise ValueError(f"No Enea readings found from {start_date} to {end_date}")
+            await store.async_remove()
+
+    async def _async_refresh_data_for_period(self, start_date, end_date, *, rebuild=False, on_progress=None):
         """Fetch data for a date range and push to sensors.
 
         Args:
@@ -194,11 +289,13 @@ class EneaOptionsFlowHandler(config_entries.OptionsFlow):
         coordinator = self.hass.data["enea"][self.config_entry.entry_id]
         _LOGGER.info("Fetching data from %s to %s", start_date, end_date)
         daily_data_dict = await coordinator.data_fetcher.fetch_for_date_range(
-            start_date, end_date, fail_on_gap=True
+            start_date, end_date, fail_on_gap=True, on_progress=on_progress
         )
 
         if not daily_data_dict:
             raise ValueError(f"No data fetched for period {start_date} to {end_date}")
+        if on_progress:
+            self.async_update_progress(0.96)
 
         # Get sensors and push data
         enea_sensors = await find_enea_sensor_entities(self.hass, self.config_entry)
@@ -220,6 +317,8 @@ class EneaOptionsFlowHandler(config_entries.OptionsFlow):
                     sensor_entity_id, daily_data_dict, rebuild=rebuild
                 )
                 plans.append((sensor, sensor_entity_id, statistics))
+            if on_progress:
+                self.async_update_progress(0.99)
             # Validate both sensors before queuing either import.
             for sensor, sensor_entity_id, statistics in plans:
                 sensor.async_write_statistics(sensor_entity_id, statistics)
