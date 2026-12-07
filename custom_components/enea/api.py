@@ -4,33 +4,44 @@ from bs4 import BeautifulSoup
 import logging
 import json
 import datetime
+import asyncio
+from urllib.parse import parse_qs, urljoin, urlparse
+from yarl import URL
 
 from .const import TIMEZONE
 
 LOGIN_URL = "https://ebok.enea.pl/logowanie"
 METER_CHART_URL = "https://ebok.enea.pl/meter/summaryBalancingChart"
 JSON_URL = "https://ebok.enea.pl/meter/summaryBalancingChart"
+SSO_URL = "https://moja.enea.pl"
 
 # Default timeout for all HTTP requests (in seconds)
 DEFAULT_TIMEOUT = 30
 
 _LOGGER = logging.getLogger(__name__)
 
+
+class EneaAuthError(Exception):
+    """The browser-provided session has expired or is missing."""
+
+
 class EneaApiClient:
     """Enea API client."""
 
-    def __init__(self, username, password, point_of_delivery_id=None, timeout=DEFAULT_TIMEOUT):
+    def __init__(self, sso_cookies, user_agent, point_of_delivery_id=None, timeout=DEFAULT_TIMEOUT, on_cookies_changed=None):
         """Initialize the client."""
-        self._username = username
-        self._password = password
+        self._sso_cookies = dict(sso_cookies or {})
+        self._user_agent = user_agent
+        self._on_cookies_changed = on_cookies_changed
         self._point_of_delivery_id = point_of_delivery_id
         self._timeout = aiohttp.ClientTimeout(total=timeout)
         self._session = None
         self._is_logged_in = False
+        self._lock = asyncio.Lock()
 
     async def __aenter__(self):
         """Async context manager entry."""
-        self._session = aiohttp.ClientSession(timeout=self._timeout)
+        self._ensure_session()
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
@@ -38,10 +49,20 @@ class EneaApiClient:
         await self.close()
         return False
 
+    @property
+    def sso_cookies(self):
+        """Return the current SSO cookies for storing in the config entry."""
+        return dict(self._sso_cookies)
+
     def _ensure_session(self):
         """Ensure session is created."""
         if self._session is None:
-            self._session = aiohttp.ClientSession(timeout=self._timeout)
+            if not self._sso_cookies.get("PHPSESSID") or not self._user_agent:
+                raise EneaAuthError("Sign in to Moja Enea in a browser and provide its session")
+            self._session = aiohttp.ClientSession(
+                timeout=self._timeout, headers={"User-Agent": self._user_agent}
+            )
+            self._session.cookie_jar.update_cookies(self._sso_cookies, response_url=URL(SSO_URL))
 
     async def async_download_csv(self, run_date):
         """Downloads and parses JSON data for a specific date.
@@ -52,8 +73,10 @@ class EneaApiClient:
         Returns:
             List of dicts with keys: start, consumed, returned (hourly data)
         """
-        import asyncio
+        async with self._lock:
+            return await self._async_download_csv(run_date)
 
+    async def _async_download_csv(self, run_date):
         self._ensure_session()
 
         if not self._is_logged_in:
@@ -74,7 +97,6 @@ class EneaApiClient:
             "Connection": "keep-alive",
             "Origin": "https://ebok.enea.pl",
             "Referer": "https://ebok.enea.pl/meter/summaryBalancingChart",
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
             "X-Requested-With": "XMLHttpRequest",
             "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"
         }
@@ -85,8 +107,8 @@ class EneaApiClient:
         except asyncio.TimeoutError:
             _LOGGER.error(f"Timeout fetching JSON data for {run_date}")
             raise
-        except aiohttp.ClientResponseError as e:
-            if e.status == 401:
+        except (aiohttp.ClientResponseError, EneaAuthError) as e:
+            if isinstance(e, EneaAuthError) or e.status in (401, 403):
                 self._is_logged_in = False
                 await self.async_login()
                 try:
@@ -138,26 +160,78 @@ class EneaApiClient:
         return [hourly[start] for start in sorted(hourly)]
 
     async def async_login(self):
-        """Logs into ebok.enea.pl."""
+        """Obtain an eBOK session using a browser-authenticated SSO session."""
         self._ensure_session()
+        self._session.cookie_jar.clear_domain("ebok.enea.pl")
+        url = LOGIN_URL
+        returned_to_ebok = False
+        visited_sso = False
+        for _ in range(10):
+            parsed = urlparse(url)
+            if parsed.scheme != "https" or parsed.hostname not in ("ebok.enea.pl", "moja.enea.pl"):
+                raise EneaAuthError("Unexpected Enea login redirect")
+            if parsed.hostname == "moja.enea.pl":
+                visited_sso = True
+            elif visited_sso and parsed.path == "/signin-oidc":
+                if not parse_qs(parsed.query).get("code"):
+                    raise EneaAuthError("Moja Enea did not authorize eBOK")
+                returned_to_ebok = True
+            async with self._session.get(url, allow_redirects=False) as resp:
+                if resp.status in (301, 302, 303, 307, 308):
+                    location = resp.headers.get("Location")
+                    if not location:
+                        raise EneaAuthError("Enea login redirect has no destination")
+                    url = urljoin(url, location)
+                    if returned_to_ebok:
+                        break
+                    continue
+                if returned_to_ebok and resp.status == 200:
+                    break
+                if parsed.hostname == "moja.enea.pl" and resp.status == 200:
+                    raise EneaAuthError("Moja Enea session expired; sign in again")
+                # The URL may contain an authorization code; do not include it in errors.
+                if resp.status >= 500:
+                    raise RuntimeError(f"Enea login service unavailable (HTTP {resp.status})")
+                raise EneaAuthError(f"Enea login did not complete (HTTP {resp.status})")
+        else:
+            raise EneaAuthError("Too many Enea login redirects")
 
-        token = await self.async_get_login_token()
-        if not token:
-            raise Exception('No login token!')
-
-        login_payload = {
-            "email": self._username,
-            "password": self._password,
-            "token": token,
-            "btnSubmit": ""
-        }
-
-        async with self._session.post(LOGIN_URL, data=login_payload) as resp:
+        async with self._session.get(METER_CHART_URL, allow_redirects=False) as resp:
+            if resp.status in (301, 302, 303, 307, 308, 401, 403):
+                raise EneaAuthError("Enea session could not be authenticated")
             resp.raise_for_status()
-            if 'PHPSESSID' not in self._session.cookie_jar.filter_cookies(LOGIN_URL):
-                _LOGGER.error("Login failed: PHPSESSID cookie not found.")
-                raise Exception("No PHPSESSID cookie after logging in!")
-            self._is_logged_in = True
+            if not self._session.cookie_jar.filter_cookies(URL("https://ebok.enea.pl")).get("EBOK_SESSION"):
+                raise EneaAuthError("Enea did not provide an authenticated session")
+        self._is_logged_in = True
+        self._save_sso_cookies()
+
+    def _save_sso_cookies(self):
+        cookies = self._session.cookie_jar.filter_cookies(URL(SSO_URL))
+        updated = {key: value.value for key, value in cookies.items() if not key.startswith("TS")}
+        if updated.get("PHPSESSID") and updated != self._sso_cookies:
+            self._sso_cookies = updated
+            if self._on_cookies_changed:
+                self._on_cookies_changed(updated)
+
+    async def async_keep_alive(self):
+        """Keep the browser SSO and eBOK sessions active between daily polls."""
+        async with self._lock:
+            self._ensure_session()
+            async with self._session.get(SSO_URL + "/api/user/is-logged-in", params={"_": str(int(datetime.datetime.now().timestamp()))}, allow_redirects=False) as resp:
+                if resp.status in (301, 302, 303, 307, 308, 401, 403):
+                    raise EneaAuthError("Moja Enea session expired; sign in again")
+                resp.raise_for_status()
+                data = await resp.json()
+                if data.get("data", {}).get("isLoggedIn") is not True:
+                    raise EneaAuthError("Moja Enea session expired; sign in again")
+            self._save_sso_cookies()
+            async with self._session.get("https://ebok.enea.pl/dashboard", allow_redirects=False) as resp:
+                if resp.status in (301, 302, 303, 307, 308, 401, 403):
+                    self._is_logged_in = False
+                else:
+                    resp.raise_for_status()
+            if not self._is_logged_in:
+                await self.async_login()
 
     async def async_fetch_point_of_delivery_id(self):
         """Fetch point_of_delivery_id from the meter chart page.
@@ -190,27 +264,15 @@ class EneaApiClient:
             self._point_of_delivery_id = pod_id
             return pod_id
 
-    async def async_get_login_token(self):
-        """Gets the current token from the login form."""
-        self._ensure_session()
-
-        async with self._session.get(LOGIN_URL) as resp:
-            text = await resp.text()
-            resp.raise_for_status()
-            soup = BeautifulSoup(text, 'html.parser')
-            token_input = soup.find('input', {'name': 'token'})
-            if not token_input or not token_input.get('value'):
-                _LOGGER.error("Login token not found in response HTML.")
-                raise Exception('Login token not found!')
-            return token_input['value']
-
     async def _fetch_json_data(self, payload, headers):
         """Helper method to fetch JSON data from the API.
 
         Returns:
             List of hourly records from the API response
         """
-        async with self._session.post(JSON_URL, data=payload, headers=headers) as resp:
+        async with self._session.post(JSON_URL, data=payload, headers=headers, allow_redirects=False) as resp:
+            if resp.status in (301, 302, 303, 307, 308):
+                raise EneaAuthError("Enea session expired")
             resp.raise_for_status()
 
             response_text = await resp.text()
@@ -227,7 +289,8 @@ class EneaApiClient:
 
     async def close(self):
         """Close the session."""
-        if self._session is not None:
-            await self._session.close()
-            self._session = None
-            self._is_logged_in = False
+        async with self._lock:
+            if self._session is not None:
+                await self._session.close()
+                self._session = None
+                self._is_logged_in = False

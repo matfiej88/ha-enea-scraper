@@ -2,8 +2,11 @@
 import voluptuous as vol
 import datetime
 from homeassistant import config_entries
-from homeassistant.const import CONF_USERNAME, CONF_PASSWORD, CONF_ID
-from .const import TIMEZONE
+from homeassistant.const import CONF_ID
+from homeassistant.helpers import selector
+from .const import CONF_SSO_COOKIES, CONF_USER_AGENT, TIMEZONE
+from .api import EneaApiClient
+from .session import parse_browser_session
 import logging
 
 _LOGGER = logging.getLogger(__name__)
@@ -12,35 +15,44 @@ class EneaConfigFlow(config_entries.ConfigFlow, domain="enea"):
     """Handle a config flow for Enea Scraper."""
 
     async def async_step_user(self, user_input=None):
-        """Handle the initial step."""
+        """Set up using a browser-authenticated Moja Enea session."""
+        return await self._async_session_step("user", user_input)
+
+    async def async_step_reauth(self, entry_data):
+        """Ask for a new session when Enea authentication expires."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(self, user_input=None):
+        return await self._async_session_step("reauth_confirm", user_input)
+
+    async def _async_session_step(self, step_id, user_input):
         errors = {}
         if user_input is not None:
-            # Validate credentials and fetch point_of_delivery_id
             try:
-                from .api import EneaApiClient
-                async with EneaApiClient(
-                    user_input[CONF_USERNAME],
-                    user_input[CONF_PASSWORD]
-                ) as client:
-                    # This will login and fetch the ID
+                cookies, user_agent = parse_browser_session(user_input["browser_curl"])
+                async with EneaApiClient(cookies, user_agent) as client:
                     await client.async_login()
                     pod_id = await client.async_fetch_point_of_delivery_id()
-
-                    # Add the fetched ID to user_input
-                    user_input[CONF_ID] = pod_id
-
-                return self.async_create_entry(title="Enea Energy Meter", data=user_input)
+                    cookies = client.sso_cookies
+                data = {CONF_SSO_COOKIES: cookies, CONF_USER_AGENT: user_agent, CONF_ID: pod_id}
+                if step_id == "reauth_confirm":
+                    entry = self._get_reauth_entry()
+                    # Preserve the selected delivery point for an existing entry.
+                    data[CONF_ID] = entry.data.get(CONF_ID, pod_id)
+                    return self.async_update_reload_and_abort(entry, data=data)
+                return self.async_create_entry(title="Enea Energy Meter", data=data)
             except Exception as e:
-                _LOGGER.error(f"Failed to validate credentials or fetch ID: {e}")
+                _LOGGER.error("Failed to validate Enea browser session: %s", e)
                 errors["base"] = "auth"
 
         data_schema = vol.Schema({
-            vol.Required(CONF_USERNAME): str,
-            vol.Required(CONF_PASSWORD): str,
+            vol.Required("browser_curl"): selector.TextSelector(
+                selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+            ),
         })
 
         return self.async_show_form(
-            step_id="user", data_schema=data_schema, errors=errors
+            step_id=step_id, data_schema=data_schema, errors=errors
         )
 
     @staticmethod
@@ -167,21 +179,16 @@ class EneaOptionsFlowHandler(config_entries.OptionsFlow):
             start_date: Start date (inclusive)
             end_date: End date (inclusive)
         """
-        from .utils import EneaDataFetcher
         from .entity_utils import (
-            create_api_client_from_config_entry,
             find_enea_sensor_entities,
             get_entity_component_sensor
         )
 
-        # Create API client and fetch data
-        async with create_api_client_from_config_entry(self.config_entry) as client:
-            fetcher = EneaDataFetcher(client)
-
-            _LOGGER.info(f"Fetching data from {start_date} to {end_date}")
-            daily_data_dict = await fetcher.fetch_for_date_range(
-                start_date, end_date, fail_on_gap=True
-            )
+        coordinator = self.hass.data["enea"][self.config_entry.entry_id]
+        _LOGGER.info("Fetching data from %s to %s", start_date, end_date)
+        daily_data_dict = await coordinator.data_fetcher.fetch_for_date_range(
+            start_date, end_date, fail_on_gap=True
+        )
 
         if not daily_data_dict:
             raise ValueError(f"No data fetched for period {start_date} to {end_date}")
@@ -194,7 +201,6 @@ class EneaOptionsFlowHandler(config_entries.OptionsFlow):
 
         from homeassistant.components.recorder import get_instance
 
-        coordinator = self.hass.data["enea"][self.config_entry.entry_id]
         async with coordinator.import_lock:
             recorder = get_instance(self.hass)
             await recorder.async_block_till_done()

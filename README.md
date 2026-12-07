@@ -6,6 +6,21 @@ według czasu w Polsce. Jeśli Enea nie udostępniła jeszcze danych lub wystąp
 błąd, integracja ponowi próbę przy kolejnej aktualizacji. Nie zapisuje zerowych
 pomiarów zastępujących brak danych. Można również wymusić odświeżenie w opcjach.
 
+## Logowanie
+
+Enea przeniosła logowanie do Moja Enea i stosuje reCAPTCHA oraz czasem SMS.
+Integracja nie loguje się już hasłem. Aby ją połączyć, zaloguj się w prywatnym
+oknie przeglądarki do `moja.enea.pl`, otwórz `https://moja.enea.pl/pl/Pulpit`,
+otwórz narzędzia deweloperskie i zakładkę Network/Sieć, odśwież stronę, wybierz
+żądanie `Pulpit` i użyj **Copy as cURL**. Wklej wynik wyłącznie w formularzu
+integracji Home Assistant. Zamknij prywatne okno bez wylogowania.
+
+Skopiowany tekst i zapisane przez integrację ciasteczka dają dostęp do konta:
+traktuj je jak hasło i nikomu nie wysyłaj. Integracja podtrzymuje sesję i próbuje
+odnawiać sesję eBOK przez Moja Enea. Jeżeli sesja Moja Enea wygaśnie, HA poprosi
+o ponowne uwierzytelnienie. Rozwiązanie bazuje na zaobserwowanym działaniu Enei,
+nie na oficjalnym API; jego trwałość nie jest gwarantowana.
+
 ## Import historii
 
 W opcjach integracji wybierz **Import Historical Data** i podaj datę początkową

@@ -1,0 +1,32 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Enea eBOK",
+        "description": "Zaloguj się do moja.enea.pl w prywatnym oknie, otwórz /pl/Pulpit i w narzędziach deweloperskich skopiuj żądanie Pulpit jako cURL. Wklej je tutaj, następnie zamknij okno bez wylogowania. Skopiowany tekst traktuj jak hasło.",
+        "data": {"browser_curl": "Żądanie przeglądarki Moja Enea (Copy as cURL)"}
+      },
+      "reauth_confirm": {
+        "title": "Ponowne uwierzytelnienie Enei",
+        "description": "Zaloguj się do moja.enea.pl w prywatnym oknie, otwórz /pl/Pulpit i w narzędziach deweloperskich skopiuj żądanie Pulpit jako cURL. Wklej je tutaj, następnie zamknij okno bez wylogowania. Skopiowany tekst traktuj jak hasło.",
+        "data": {"browser_curl": "Żądanie przeglądarki Moja Enea (Copy as cURL)"}
+      }
+    },
+    "error": {"auth": "Nie udało się potwierdzić sesji lub znaleźć punktu poboru."},
+    "abort": {"reauth_successful": "Uwierzytelnienie Enei zostało zaktualizowane."}
+  },
+  "options": {
+    "step": {
+      "init": {"title": "Działania Enea", "data": {"action": "Działanie"}},
+      "historical_date": {
+        "title": "Import historii",
+        "description": "Przelicz statystyki do wczoraj, włącznie z istniejącymi godzinami. Najpierw wykonaj kopię bazy recorder.",
+        "data": {"start_date": "Data początkowa (RRRR-MM-DD)"}
+      }
+    },
+    "error": {
+      "invalid_date": "Podaj prawidłową datę wcześniejszą niż dzisiaj, w formacie RRRR-MM-DD.",
+      "import_failed": "Import nie powiódł się. Sprawdź logi Home Assistant."
+    }
+  }
+}

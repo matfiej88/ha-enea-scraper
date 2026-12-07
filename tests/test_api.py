@@ -14,7 +14,9 @@ def load_api():
     package.__path__ = [str(ROOT)]
     bs4 = types.ModuleType("bs4")
     bs4.BeautifulSoup = object
-    with patch.dict(sys.modules, {"enea_test": package, "aiohttp": types.ModuleType("aiohttp"), "bs4": bs4}):
+    yarl = types.ModuleType("yarl")
+    yarl.URL = str
+    with patch.dict(sys.modules, {"enea_test": package, "aiohttp": types.ModuleType("aiohttp"), "bs4": bs4, "yarl": yarl}):
         spec = importlib.util.spec_from_file_location("enea_test.api", ROOT / "api.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -44,3 +46,91 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(readings[0]["start"].hour, 11)
         with self.assertRaises(ValueError):
             client._parse_json_data({})
+
+
+class FakeJar:
+    def __init__(self):
+        self.ebook = False
+
+    def clear_domain(self, domain):
+        self.ebook = False
+
+    def filter_cookies(self, url):
+        if "ebok.enea.pl" in str(url):
+            return {"EBOK_SESSION": types.SimpleNamespace(value="ebok")} if self.ebook else {}
+        return {"PHPSESSID": types.SimpleNamespace(value="sso")}
+
+
+class FakeResponse:
+    def __init__(self, status, location=None):
+        self.status = status
+        self.headers = {"Location": location} if location else {}
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    def raise_for_status(self):
+        if self.status >= 400:
+            raise RuntimeError(f"HTTP {self.status}")
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses = iter(responses)
+        self.cookie_jar = FakeJar()
+        self.urls = []
+
+    def get(self, url, **kwargs):
+        self.urls.append(url)
+        response = next(self.responses)
+        if "/signin-oidc?" in url:
+            self.cookie_jar.ebook = True
+        return response
+
+
+class LoginTests(unittest.IsolatedAsyncioTestCase):
+    def client(self, responses):
+        api = load_api()
+        client = object.__new__(api.EneaApiClient)
+        client._session = FakeSession(responses)
+        client._sso_cookies = {"PHPSESSID": "sso"}
+        client._on_cookies_changed = None
+        client._is_logged_in = False
+        return api, client
+
+    async def test_signed_in_sso_is_exchanged_for_ebok_session(self):
+        api, client = self.client([
+            FakeResponse(302, "https://moja.enea.pl/pl/Logowanie?state=x"),
+            FakeResponse(302, "https://ebok.enea.pl/signin-oidc?code=example&state=x"),
+            FakeResponse(302, "/dashboard"),
+            FakeResponse(200),
+        ])
+        await client.async_login()
+        self.assertTrue(client._is_logged_in)
+        self.assertEqual(len(client._session.urls), 4)
+
+    async def test_expired_sso_requests_reauthentication(self):
+        api, client = self.client([
+            FakeResponse(302, "https://moja.enea.pl/pl/Logowanie?state=x"),
+            FakeResponse(200),
+        ])
+        with self.assertRaises(api.EneaAuthError):
+            await client.async_login()
+        self.assertFalse(client._is_logged_in)
+
+    async def test_redirect_to_external_host_is_never_followed(self):
+        api, client = self.client([FakeResponse(302, "https://evil.example/steal")])
+        with self.assertRaises(api.EneaAuthError):
+            await client.async_login()
+        self.assertEqual(client._session.urls, [api.LOGIN_URL])
+
+    async def test_sso_callback_must_contain_authorization_code(self):
+        api, client = self.client([
+            FakeResponse(302, "https://moja.enea.pl/pl/Logowanie"),
+            FakeResponse(302, "https://ebok.enea.pl/signin-oidc?error=denied"),
+        ])
+        with self.assertRaises(api.EneaAuthError):
+            await client.async_login()

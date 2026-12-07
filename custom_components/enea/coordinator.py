@@ -7,11 +7,13 @@ from datetime import timedelta
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import get_last_statistics
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import TIMEZONE
+from .const import CONF_SSO_COOKIES, CONF_USER_AGENT, TIMEZONE
 from .entity_utils import find_enea_sensor_entities
 from .utils import EneaDataFetcher
+from .api import EneaAuthError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -29,6 +31,8 @@ class EneaDataUpdateCoordinator(DataUpdateCoordinator):
         today = datetime.datetime.now(TIMEZONE).date()
         end_date = today - timedelta(days=1)
         try:
+            if not self.config_entry.data.get(CONF_SSO_COOKIES) or not self.config_entry.data.get(CONF_USER_AGENT):
+                raise EneaAuthError("Sign in to Moja Enea in a browser and provide its session")
             start_date, has_stats = await self._get_data_fetch_start_date(today)
             if start_date > end_date:
                 return {}
@@ -36,8 +40,20 @@ class EneaDataUpdateCoordinator(DataUpdateCoordinator):
             return await self.data_fetcher.fetch_for_date_range(
                 start_date, end_date, stop_on_empty=has_stats
             )
+        except EneaAuthError as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
         except Exception as err:
             raise UpdateFailed(f"Error fetching Enea data: {err}") from err
+
+    async def async_keep_alive(self, _now):
+        """Refresh the SSO and eBOK sessions between daily data imports."""
+        try:
+            await self.api_client.async_keep_alive()
+        except EneaAuthError as err:
+            _LOGGER.warning("Enea needs a new browser session: %s", err)
+            self.config_entry.async_start_reauth(self.hass)
+        except Exception:
+            _LOGGER.exception("Enea session keep-alive failed")
 
     async def _get_data_fetch_start_date(self, today):
         """Resume at the last recorded day, including it for partial-day retries."""
