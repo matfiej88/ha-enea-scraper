@@ -1,5 +1,5 @@
 """Parse a browser-provided Moja Enea session without executing commands."""
-from http.cookies import SimpleCookie
+from http.cookies import CookieError, SimpleCookie
 import shlex
 from urllib.parse import urlparse
 
@@ -32,9 +32,20 @@ def parse_browser_session(command):
             user_agent = parts[index + 1].strip()
     if not cookie_header or not user_agent or "\n" in user_agent or "\r" in user_agent:
         raise ValueError("The cURL command must include cookies and User-Agent")
-    cookies = SimpleCookie()
-    cookies.load(cookie_header)
-    result = {name: item.value for name, item in cookies.items() if not name.startswith("TS")}
+    # Chrome's ANSI-C quoted cURL can contain escapes in unrelated cookies.
+    # Parse pairs independently so one such cookie cannot hide EBOK_SESSION.
+    result = {}
+    for pair in cookie_header.lstrip("$").split(";"):
+        cookies = SimpleCookie()
+        try:
+            cookies.load(pair.strip())
+        except CookieError:
+            continue
+        result.update(
+            (name, item.value)
+            for name, item in cookies.items()
+            if not name.startswith("TS")
+        )
     if host == "ebok.enea.pl":
         if not result.get("EBOK_SESSION"):
             raise ValueError("The eBOK session cookie is missing")

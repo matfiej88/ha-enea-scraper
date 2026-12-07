@@ -50,6 +50,17 @@ class BrowserSessionTests(unittest.TestCase):
         self.assertEqual(agent, "Mozilla/5.0 test")
         self.assertEqual(host, "ebok.enea.pl")
 
+    def test_ebok_curl_ignores_escaped_other_cookie(self):
+        cookies, agent, host = module.parse_browser_session(
+            "curl --url 'https://ebok.enea.pl/invoices/invoice-history' \\   "
+            "-b $'CookieConsent={stamp:%27ABC%27}; "
+            "k123=\\u0021example+value=; EBOK_SESSION=example; TS01=other' \\   "
+            "-H 'User-Agent: Mozilla/5.0 test'"
+        )
+        self.assertEqual(cookies, {"EBOK_SESSION": "example"})
+        self.assertEqual(agent, "Mozilla/5.0 test")
+        self.assertEqual(host, "ebok.enea.pl")
+
     def test_bad_input_rejected(self):
         for command in (
             "curl 'https://evil.example/' -H 'Cookie: PHPSESSID=example' -A test",
