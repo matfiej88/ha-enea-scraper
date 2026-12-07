@@ -97,7 +97,11 @@ class EneaApiClient:
             else:
                 raise
 
-        return self._parse_json_data(json_data)
+        readings = self._parse_json_data(json_data)
+        expected_date = datetime.datetime.strptime(run_date, "%d.%m.%Y").date()
+        if any(reading["start"].astimezone(TIMEZONE).date() != expected_date for reading in readings):
+            raise ValueError(f"Enea returned readings outside {run_date}")
+        return readings
 
     def _parse_json_data(self, json_data: list) -> list:
         """Parse JSON data and return list of hourly consumption/return data.
@@ -108,46 +112,30 @@ class EneaApiClient:
         Returns:
             List of dicts with keys: start, consumed, returned
         """
-        if not json_data:
-            return []
+        if not isinstance(json_data, list):
+            raise ValueError("Unexpected Enea response: expected a list of readings")
 
-        hourly_data = []
-
+        # Use UTC keys: on the autumn DST transition 02:00 occurs twice.
+        hourly = {}
+        seen_naive = set()
         for record in json_data:
-            try:
-                # Parse dateFrom field (e.g., "2023-07-13T00:00:00")
-                date_from_str = record.get("dateFrom")
-                if not date_from_str:
-                    continue
-
-                dt_object = datetime.datetime.fromisoformat(date_from_str)
-                dt_object = dt_object.replace(tzinfo=TIMEZONE)
-                dt_object = dt_object.replace(minute=0, second=0, microsecond=0)
-
-                # Get consumed and returned values (after balancing)
-                # Handle None values by converting to 0.0
-                consumed_raw = record.get("aecasb")
-                returned_raw = record.get("eaecasb")
-
-                consumed = float(consumed_raw) if consumed_raw is not None else 0.0
-                returned = float(returned_raw) if returned_raw is not None else 0.0
-
-                # Handle small floating point values
-                if abs(consumed) < 1e-9:
-                    consumed = 0.0
-                if abs(returned) < 1e-9:
-                    returned = 0.0
-
-                hourly_data.append({
-                    "start": dt_object,
-                    "consumed": consumed,
-                    "returned": returned
-                })
-
-            except (ValueError, KeyError, TypeError):
+            if record.get("aecasb") is None and record.get("eaecasb") is None:
                 continue
+            dt_object = datetime.datetime.fromisoformat(record["dateFrom"])
+            if dt_object.tzinfo is None:
+                fold = int(dt_object in seen_naive)
+                seen_naive.add(dt_object)
+                dt_object = dt_object.replace(tzinfo=TIMEZONE, fold=fold)
+            dt_object = dt_object.astimezone(datetime.timezone.utc).replace(
+                minute=0, second=0, microsecond=0
+            )
+            hour = hourly.setdefault(dt_object, {
+                "start": dt_object, "consumed": 0.0, "returned": 0.0
+            })
+            hour["consumed"] += float(record.get("aecasb") or 0.0)
+            hour["returned"] += float(record.get("eaecasb") or 0.0)
 
-        return hourly_data
+        return [hourly[start] for start in sorted(hourly)]
 
     async def async_login(self):
         """Logs into ebok.enea.pl."""
@@ -243,4 +231,3 @@ class EneaApiClient:
             await self._session.close()
             self._session = None
             self._is_logged_in = False
-

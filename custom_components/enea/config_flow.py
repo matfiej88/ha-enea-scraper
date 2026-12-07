@@ -2,7 +2,8 @@
 import voluptuous as vol
 import datetime
 from homeassistant import config_entries
-from homeassistant.const import CONF_USERNAME, CONF_PASSWORD, CONF_ID, CONF_SCAN_INTERVAL
+from homeassistant.const import CONF_USERNAME, CONF_PASSWORD, CONF_ID
+from .const import TIMEZONE
 import logging
 
 _LOGGER = logging.getLogger(__name__)
@@ -36,7 +37,6 @@ class EneaConfigFlow(config_entries.ConfigFlow, domain="enea"):
         data_schema = vol.Schema({
             vol.Required(CONF_USERNAME): str,
             vol.Required(CONF_PASSWORD): str,
-            vol.Optional(CONF_SCAN_INTERVAL, default=1): int,
         })
 
         return self.async_show_form(
@@ -54,26 +54,38 @@ class EneaOptionsFlowHandler(config_entries.OptionsFlow):
 
     async def async_step_init(self, user_input=None):
         """Manage the options."""
+        errors = {}
         if user_input is not None:
             action = user_input.get("action")
 
             if action == "force_update":
-                await self._async_force_update()
-                return self.async_create_entry(title="", data={})
+                try:
+                    await self._async_force_update()
+                except Exception:
+                    _LOGGER.exception("Enea refresh failed")
+                    errors["base"] = "import_failed"
+                else:
+                    return self.async_create_entry(title="", data={})
 
             elif action == "force_reimport":
-                await self._async_force_reimport()
-                return self.async_create_entry(title="", data={})
+                try:
+                    await self._async_force_reimport()
+                except Exception:
+                    _LOGGER.exception("Enea recheck failed")
+                    errors["base"] = "import_failed"
+                else:
+                    return self.async_create_entry(title="", data={})
 
             elif action == "import_historical":
                 return await self.async_step_historical_date()
 
-            return self.async_create_entry(title="", data={})
+            if not errors:
+                return self.async_create_entry(title="", data={})
 
         data_schema = vol.Schema({
             vol.Optional("action"): vol.In({
                 "force_update": "Force Update - Refresh data immediately",
-                "force_reimport": "Force Full Reimport - Clear all statistics and reimport from scratch",
+                "force_reimport": "Check the last 7 days for missing statistics",
                 "import_historical": "Import Historical Data - Import data from a specific date"
             })
         })
@@ -81,6 +93,7 @@ class EneaOptionsFlowHandler(config_entries.OptionsFlow):
         return self.async_show_form(
             step_id="init",
             data_schema=data_schema,
+            errors=errors,
             description_placeholders={
                 "title": "Enea Integration Actions"
             }
@@ -88,11 +101,10 @@ class EneaOptionsFlowHandler(config_entries.OptionsFlow):
 
     async def _async_force_update(self):
         """Force update - trigger coordinator to fetch missing data immediately."""
-        try:
-            coordinator = self.hass.data["enea"][self.config_entry.entry_id]
-            await coordinator.async_request_refresh()
-        except Exception as e:
-            _LOGGER.error(f"Error during force update: {e}")
+        coordinator = self.hass.data["enea"][self.config_entry.entry_id]
+        await coordinator.async_request_refresh()
+        if not coordinator.last_update_success:
+            raise RuntimeError("Enea refresh failed")
 
     async def async_step_historical_date(self, user_input=None):
         """Handle historical data import date selection."""
@@ -104,11 +116,19 @@ class EneaOptionsFlowHandler(config_entries.OptionsFlow):
                 try:
                     # Parse date string to datetime.date object
                     start_date = datetime.datetime.strptime(start_date_str, '%Y-%m-%d').date()
-                    await self._async_import_historical_data(start_date)
-                    return self.async_create_entry(title="", data={})
                 except ValueError:
-                    # Invalid date format, show form again with error
-                    errors["start_date"] = "Invalid date format. Use YYYY-MM-DD format."
+                    errors["start_date"] = "invalid_date"
+                else:
+                    if start_date >= datetime.datetime.now(TIMEZONE).date():
+                        errors["start_date"] = "invalid_date"
+                    else:
+                        try:
+                            await self._async_import_historical_data(start_date)
+                        except Exception:
+                            _LOGGER.exception("Historical Enea import failed")
+                            errors["base"] = "import_failed"
+                        else:
+                            return self.async_create_entry(title="", data={})
 
         return self.async_show_form(
             step_id="historical_date",
@@ -116,44 +136,31 @@ class EneaOptionsFlowHandler(config_entries.OptionsFlow):
             errors=errors,
             description_placeholders={
                 "title": "Historical Data Import",
-                "description": "Select the starting date for historical data import. Data will be imported day by day from this date until today. Use YYYY-MM-DD format."
+                "description": "Rebuild statistics from this date through yesterday, including existing hours. Use YYYY-MM-DD."
             }
         )
 
     def _get_historical_date_schema(self):
         """Get the historical date schema."""
-        # Default to 30 days ago
-        import datetime
-        default_date = (datetime.date.today() - datetime.timedelta(days=30)).strftime('%Y-%m-%d')
-
         return vol.Schema({
-            vol.Required("start_date", default=default_date): str,
+            vol.Required("start_date", default="2019-12-20"): str,
         })
 
     async def _async_force_reimport(self):
-        """Force full reimport - fetch last 7 days and override existing statistics."""
-        import datetime
-
-        try:
-            today = datetime.date.today()
-            start_date = today - datetime.timedelta(days=7)
-            end_date = today - datetime.timedelta(days=1)
-
-            await self._async_refresh_data_for_period(start_date, end_date)
-        except Exception as e:
-            _LOGGER.error(f"Error during full reimport: {e}")
+        """Recheck recent data without overwriting existing statistics."""
+        today = datetime.datetime.now(TIMEZONE).date()
+        await self._async_refresh_data_for_period(
+            today - datetime.timedelta(days=7), today - datetime.timedelta(days=1)
+        )
 
     async def _async_import_historical_data(self, start_date):
         """Import historical data from the specified start date."""
-        import datetime
+        today = datetime.datetime.now(TIMEZONE).date()
+        await self._async_refresh_data_for_period(
+            start_date, today - datetime.timedelta(days=1), rebuild=True
+        )
 
-        try:
-            today = datetime.date.today()
-            await self._async_refresh_data_for_period(start_date, today)
-        except Exception as e:
-            _LOGGER.error(f"Error during historical data import: {e}")
-
-    async def _async_refresh_data_for_period(self, start_date, end_date):
+    async def _async_refresh_data_for_period(self, start_date, end_date, *, rebuild=False):
         """Fetch data for a date range and push to sensors.
 
         Args:
@@ -172,23 +179,35 @@ class EneaOptionsFlowHandler(config_entries.OptionsFlow):
             fetcher = EneaDataFetcher(client)
 
             _LOGGER.info(f"Fetching data from {start_date} to {end_date}")
-            daily_data_dict = await fetcher.fetch_for_date_range(start_date, end_date)
+            daily_data_dict = await fetcher.fetch_for_date_range(
+                start_date, end_date, fail_on_gap=True
+            )
 
         if not daily_data_dict:
-            _LOGGER.warning(f"No data fetched for period {start_date} to {end_date}")
-            return
+            raise ValueError(f"No data fetched for period {start_date} to {end_date}")
 
         # Get sensors and push data
         enea_sensors = await find_enea_sensor_entities(self.hass, self.config_entry)
 
         if not enea_sensors:
-            _LOGGER.warning("No enea sensors found in entity registry")
-            return
+            raise ValueError("No Enea sensors found in entity registry")
 
-        for sensor_entity_id in enea_sensors:
-            sensor = get_entity_component_sensor(self.hass, sensor_entity_id)
-            if sensor and hasattr(sensor, 'async_import_statistics_direct'):
-                await sensor.async_import_statistics_direct(sensor_entity_id, daily_data_dict)
-                _LOGGER.info(f"Data import completed for {sensor_entity_id}")
-            else:
-                _LOGGER.warning(f"Could not find sensor object for {sensor_entity_id}")
+        from homeassistant.components.recorder import get_instance
+
+        coordinator = self.hass.data["enea"][self.config_entry.entry_id]
+        async with coordinator.import_lock:
+            recorder = get_instance(self.hass)
+            await recorder.async_block_till_done()
+            plans = []
+            for sensor_entity_id in enea_sensors:
+                sensor = get_entity_component_sensor(self.hass, sensor_entity_id)
+                if not sensor or not hasattr(sensor, "async_prepare_statistics"):
+                    raise ValueError(f"Could not find sensor object for {sensor_entity_id}")
+                statistics = await sensor.async_prepare_statistics(
+                    sensor_entity_id, daily_data_dict, rebuild=rebuild
+                )
+                plans.append((sensor, sensor_entity_id, statistics))
+            # Validate both sensors before queuing either import.
+            for sensor, sensor_entity_id, statistics in plans:
+                sensor.async_write_statistics(sensor_entity_id, statistics)
+            await recorder.async_block_till_done()

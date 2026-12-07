@@ -1,0 +1,28 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Enea eBOK",
+        "data": {"username": "Email", "password": "Password"}
+      }
+    },
+    "error": {"auth": "Could not log in or find the delivery point."}
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Enea actions",
+        "data": {"action": "Action"}
+      },
+      "historical_date": {
+        "title": "Import historical data",
+        "description": "Rebuild statistics through yesterday, including existing hours. Back up your recorder database first.",
+        "data": {"start_date": "Start date (YYYY-MM-DD)"}
+      }
+    },
+    "error": {
+      "invalid_date": "Enter a valid date before today in YYYY-MM-DD format.",
+      "import_failed": "Import failed. Check the Home Assistant logs."
+    }
+  }
+}
