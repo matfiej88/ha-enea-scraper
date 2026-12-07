@@ -112,6 +112,28 @@ class LoginTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(client._is_logged_in)
         self.assertEqual(len(client._session.urls), 4)
 
+    async def test_login_accepts_enea_sso_subdomain(self):
+        api, client = self.client([
+            FakeResponse(302, "https://moja.enea.pl/pl/Logowanie?state=x"),
+            FakeResponse(302, "https://sso.moja.enea.pl/auth"),
+            FakeResponse(302, "https://ebok.enea.pl/signin-oidc?code=example&state=x"),
+            FakeResponse(302, "/dashboard"),
+            FakeResponse(200),
+        ])
+        await client.async_login()
+        self.assertTrue(client._is_logged_in)
+        self.assertEqual(len(client._session.urls), 5)
+
+    async def test_sso_subdomain_login_page_requires_reauth(self):
+        api, client = self.client([
+            FakeResponse(302, "https://moja.enea.pl/pl/Logowanie"),
+            FakeResponse(302, "https://sso.moja.enea.pl/auth"),
+            FakeResponse(200),
+        ])
+        with self.assertRaises(api.EneaAuthError) as error:
+            await client.async_login()
+        self.assertIn("sso.moja.enea.pl", str(error.exception))
+
     async def test_expired_sso_requests_reauthentication(self):
         api, client = self.client([
             FakeResponse(302, "https://moja.enea.pl/pl/Logowanie?state=x"),

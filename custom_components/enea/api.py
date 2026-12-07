@@ -14,6 +14,8 @@ LOGIN_URL = "https://ebok.enea.pl/logowanie"
 METER_CHART_URL = "https://ebok.enea.pl/meter/summaryBalancingChart"
 JSON_URL = "https://ebok.enea.pl/meter/summaryBalancingChart"
 SSO_URL = "https://moja.enea.pl"
+LOGIN_HOSTS = frozenset({"ebok.enea.pl", "moja.enea.pl", "sso.moja.enea.pl"})
+SSO_HOSTS = frozenset({"moja.enea.pl", "sso.moja.enea.pl"})
 
 # Default timeout for all HTTP requests (in seconds)
 DEFAULT_TIMEOUT = 30
@@ -168,12 +170,12 @@ class EneaApiClient:
         visited_sso = False
         for _ in range(10):
             parsed = urlparse(url)
-            if parsed.scheme != "https" or parsed.hostname not in ("ebok.enea.pl", "moja.enea.pl"):
+            if parsed.scheme != "https" or parsed.hostname not in LOGIN_HOSTS:
                 # Do not log the URL: its path or query may carry credentials.
                 host = (parsed.hostname or "<missing>")[:253]
                 scheme = parsed.scheme if parsed.scheme in ("http", "https") else "other"
                 raise EneaAuthError(f"Unexpected Enea login redirect (scheme: {scheme}, host: {host})")
-            if parsed.hostname == "moja.enea.pl":
+            if parsed.hostname in SSO_HOSTS:
                 visited_sso = True
             elif visited_sso and parsed.path == "/signin-oidc":
                 if not parse_qs(parsed.query).get("code"):
@@ -190,8 +192,11 @@ class EneaApiClient:
                     continue
                 if returned_to_ebok and resp.status == 200:
                     break
-                if parsed.hostname == "moja.enea.pl" and resp.status == 200:
-                    raise EneaAuthError("Moja Enea session expired; sign in again")
+                if parsed.hostname in SSO_HOSTS and resp.status == 200:
+                    raise EneaAuthError(
+                        f"Moja Enea sign-in did not redirect back (host: {parsed.hostname}); "
+                        "the browser session may have expired or require additional authentication"
+                    )
                 # The URL may contain an authorization code; do not include it in errors.
                 if resp.status >= 500:
                     raise RuntimeError(f"Enea login service unavailable (HTTP {resp.status})")
