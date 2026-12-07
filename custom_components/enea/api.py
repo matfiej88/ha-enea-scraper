@@ -30,11 +30,13 @@ class EneaAuthError(Exception):
 class EneaApiClient:
     """Enea API client."""
 
-    def __init__(self, sso_cookies, user_agent, point_of_delivery_id=None, timeout=DEFAULT_TIMEOUT, on_cookies_changed=None):
+    def __init__(self, sso_cookies, user_agent, point_of_delivery_id=None, timeout=DEFAULT_TIMEOUT, on_cookies_changed=None, ebok_session=None, on_ebok_session_changed=None):
         """Initialize the client."""
         self._sso_cookies = dict(sso_cookies or {})
         self._user_agent = user_agent
         self._on_cookies_changed = on_cookies_changed
+        self._ebok_session = ebok_session
+        self._on_ebok_session_changed = on_ebok_session_changed
         self._point_of_delivery_id = point_of_delivery_id
         self._timeout = aiohttp.ClientTimeout(total=timeout)
         self._session = None
@@ -56,15 +58,25 @@ class EneaApiClient:
         """Return the current SSO cookies for storing in the config entry."""
         return dict(self._sso_cookies)
 
+    @property
+    def ebok_session(self):
+        """Return the latest eBOK session for storing in the config entry."""
+        return self._ebok_session
+
     def _ensure_session(self):
         """Ensure session is created."""
         if self._session is None:
-            if not self._sso_cookies.get("PHPSESSID") or not self._user_agent:
-                raise EneaAuthError("Sign in to Moja Enea in a browser and provide its session")
+            if not self._user_agent or not (self._sso_cookies.get("PHPSESSID") or self._ebok_session):
+                raise EneaAuthError("Sign in to Enea in a browser and provide its session")
             self._session = aiohttp.ClientSession(
                 timeout=self._timeout, headers={"User-Agent": self._user_agent}
             )
-            self._session.cookie_jar.update_cookies(self._sso_cookies, response_url=URL(SSO_URL))
+            if self._sso_cookies:
+                self._session.cookie_jar.update_cookies(self._sso_cookies, response_url=URL(SSO_URL))
+            if self._ebok_session:
+                self._session.cookie_jar.update_cookies(
+                    {"EBOK_SESSION": self._ebok_session}, response_url=URL("https://ebok.enea.pl")
+                )
 
     async def async_download_csv(self, run_date):
         """Downloads and parses JSON data for a specific date.
@@ -162,8 +174,19 @@ class EneaApiClient:
         return [hourly[start] for start in sorted(hourly)]
 
     async def async_login(self):
-        """Obtain an eBOK session using a browser-authenticated SSO session."""
+        """Validate an eBOK session, or renew it using an SSO session."""
         self._ensure_session()
+        if self._ebok_session:
+            async with self._session.get("https://ebok.enea.pl/dashboard", allow_redirects=False) as resp:
+                if resp.status == 200:
+                    self._is_logged_in = True
+                    self._save_ebok_session()
+                    return
+                if resp.status not in (301, 302, 303, 307, 308, 401, 403):
+                    resp.raise_for_status()
+            self._ebok_session = None
+        if not self._sso_cookies.get("PHPSESSID"):
+            raise EneaAuthError("eBOK session expired; sign in in a browser again")
         self._session.cookie_jar.clear_domain("ebok.enea.pl")
         url = LOGIN_URL
         returned_to_ebok = False
@@ -212,6 +235,15 @@ class EneaApiClient:
                 raise EneaAuthError("Enea did not provide an authenticated session")
         self._is_logged_in = True
         self._save_sso_cookies()
+        self._save_ebok_session()
+
+    def _save_ebok_session(self):
+        cookies = self._session.cookie_jar.filter_cookies(URL("https://ebok.enea.pl"))
+        cookie = cookies.get("EBOK_SESSION")
+        if cookie and cookie.value != self._ebok_session:
+            self._ebok_session = cookie.value
+            if self._on_ebok_session_changed:
+                self._on_ebok_session_changed(cookie.value)
 
     def _save_sso_cookies(self):
         cookies = self._session.cookie_jar.filter_cookies(URL(SSO_URL))
@@ -225,19 +257,22 @@ class EneaApiClient:
         """Keep the browser SSO and eBOK sessions active between daily polls."""
         async with self._lock:
             self._ensure_session()
-            async with self._session.get(SSO_URL + "/api/user/is-logged-in", params={"_": str(int(datetime.datetime.now().timestamp()))}, allow_redirects=False) as resp:
-                if resp.status in (301, 302, 303, 307, 308, 401, 403):
-                    raise EneaAuthError("Moja Enea session expired; sign in again")
-                resp.raise_for_status()
-                data = await resp.json()
-                if data.get("data", {}).get("isLoggedIn") is not True:
-                    raise EneaAuthError("Moja Enea session expired; sign in again")
-            self._save_sso_cookies()
+            if self._sso_cookies.get("PHPSESSID"):
+                async with self._session.get(SSO_URL + "/api/user/is-logged-in", params={"_": str(int(datetime.datetime.now().timestamp()))}, allow_redirects=False) as resp:
+                    if resp.status in (301, 302, 303, 307, 308, 401, 403):
+                        raise EneaAuthError("Moja Enea session expired; sign in again")
+                    resp.raise_for_status()
+                    data = await resp.json()
+                    if data.get("data", {}).get("isLoggedIn") is not True:
+                        raise EneaAuthError("Moja Enea session expired; sign in again")
+                self._save_sso_cookies()
             async with self._session.get("https://ebok.enea.pl/dashboard", allow_redirects=False) as resp:
                 if resp.status in (301, 302, 303, 307, 308, 401, 403):
                     self._is_logged_in = False
+                    self._ebok_session = None
                 else:
                     resp.raise_for_status()
+                    self._save_ebok_session()
             if not self._is_logged_in:
                 await self.async_login()
 
@@ -270,6 +305,7 @@ class EneaApiClient:
 
             _LOGGER.info(f"Found point of delivery ID: {pod_id}")
             self._point_of_delivery_id = pod_id
+            self._save_ebok_session()
             return pod_id
 
     async def _fetch_json_data(self, payload, headers):
@@ -284,6 +320,7 @@ class EneaApiClient:
             resp.raise_for_status()
 
             response_text = await resp.text()
+            self._save_ebok_session()
 
             try:
                 json_data = json.loads(response_text)

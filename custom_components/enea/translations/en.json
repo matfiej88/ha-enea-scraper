@@ -3,13 +3,13 @@
     "step": {
       "user": {
         "title": "Enea eBOK",
-        "description": "Log in to moja.enea.pl in a private browser window, open /pl/Pulpit, then in developer tools copy the Pulpit request as cURL and paste it here. Close the private window without logging out. Treat the copied command as a password.",
-        "data": {"browser_curl": "Moja Enea browser request (Copy as cURL)"}
+        "description": "Log in to ebok.enea.pl in a private browser window, open an eBOK page, then in developer tools copy its request as cURL and paste it here. Close the window without logging out. Treat the copied command as a password.",
+        "data": {"browser_curl": "eBOK browser request (Copy as cURL)"}
       },
       "reauth_confirm": {
         "title": "Renew Enea authentication",
-        "description": "Log in to moja.enea.pl in a private browser window, open /pl/Pulpit, then in developer tools copy the Pulpit request as cURL and paste it here. Close the private window without logging out. Treat the copied command as a password.",
-        "data": {"browser_curl": "Moja Enea browser request (Copy as cURL)"}
+        "description": "Log in to ebok.enea.pl in a private browser window, open an eBOK page, then in developer tools copy its request as cURL and paste it here. Close the window without logging out. Treat the copied command as a password.",
+        "data": {"browser_curl": "eBOK browser request (Copy as cURL)"}
       }
     },
     "error": {"auth": "Could not log in or find the delivery point."},

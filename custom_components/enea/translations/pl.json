@@ -3,13 +3,13 @@
     "step": {
       "user": {
         "title": "Enea eBOK",
-        "description": "Zaloguj się do moja.enea.pl w prywatnym oknie, otwórz /pl/Pulpit i w narzędziach deweloperskich skopiuj żądanie Pulpit jako cURL. Wklej je tutaj, następnie zamknij okno bez wylogowania. Skopiowany tekst traktuj jak hasło.",
-        "data": {"browser_curl": "Żądanie przeglądarki Moja Enea (Copy as cURL)"}
+        "description": "Zaloguj się do ebok.enea.pl w prywatnym oknie, otwórz stronę eBOK i w narzędziach deweloperskich skopiuj jej żądanie jako cURL. Wklej je tutaj, następnie zamknij okno bez wylogowania. Skopiowany tekst traktuj jak hasło.",
+        "data": {"browser_curl": "Żądanie przeglądarki eBOK (Copy as cURL)"}
       },
       "reauth_confirm": {
         "title": "Ponowne uwierzytelnienie Enei",
-        "description": "Zaloguj się do moja.enea.pl w prywatnym oknie, otwórz /pl/Pulpit i w narzędziach deweloperskich skopiuj żądanie Pulpit jako cURL. Wklej je tutaj, następnie zamknij okno bez wylogowania. Skopiowany tekst traktuj jak hasło.",
-        "data": {"browser_curl": "Żądanie przeglądarki Moja Enea (Copy as cURL)"}
+        "description": "Zaloguj się do ebok.enea.pl w prywatnym oknie, otwórz stronę eBOK i w narzędziach deweloperskich skopiuj jej żądanie jako cURL. Wklej je tutaj, następnie zamknij okno bez wylogowania. Skopiowany tekst traktuj jak hasło.",
+        "data": {"browser_curl": "Żądanie przeglądarki eBOK (Copy as cURL)"}
       }
     },
     "error": {"auth": "Nie udało się potwierdzić sesji lub znaleźć punktu poboru."},

@@ -40,8 +40,15 @@ class FetcherTests(unittest.IsolatedAsyncioTestCase):
         client = Client({"01.01.2025": [1], "02.01.2025": []})
         with self.assertRaises(ValueError):
             await module.EneaDataFetcher(client).fetch_for_date_range(
-                date(2025, 1, 1), date(2025, 1, 2), fail_on_gap=True
+                date(2025, 1, 1), date(2025, 1, 3), fail_on_gap=True
             )
+
+    async def test_history_can_finish_before_delayed_last_day(self):
+        client = Client({"01.01.2025": [1], "02.01.2025": []})
+        result = await module.EneaDataFetcher(client).fetch_for_date_range(
+            date(2025, 1, 1), date(2025, 1, 2), fail_on_gap=True
+        )
+        self.assertEqual(result, {date(2025, 1, 1): [1]})
 
     async def test_no_data_yet_can_skip_initial_empty_days(self):
         client = Client({"01.01.2025": [], "02.01.2025": [1]})

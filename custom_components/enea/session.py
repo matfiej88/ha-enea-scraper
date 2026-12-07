@@ -5,7 +5,7 @@ from urllib.parse import urlparse
 
 
 def parse_browser_session(command):
-    """Extract only the SSO cookies and browser User-Agent from a cURL command."""
+    """Extract a site-scoped session and User-Agent from a browser cURL."""
     try:
         parts = shlex.split(command)
     except ValueError as err:
@@ -13,8 +13,9 @@ def parse_browser_session(command):
     if not parts or parts[0] != "curl":
         raise ValueError("Expected a browser Copy as cURL command")
     urls = [part for part in parts[1:] if part.startswith("https://")]
-    if not urls or urlparse(urls[0]).hostname != "moja.enea.pl":
-        raise ValueError("Expected a request to moja.enea.pl")
+    host = urlparse(urls[0]).hostname if urls else None
+    if host not in ("moja.enea.pl", "ebok.enea.pl"):
+        raise ValueError("Expected a request to moja.enea.pl or ebok.enea.pl")
 
     cookie_header = None
     user_agent = None
@@ -34,6 +35,10 @@ def parse_browser_session(command):
     cookies = SimpleCookie()
     cookies.load(cookie_header)
     result = {name: item.value for name, item in cookies.items() if not name.startswith("TS")}
-    if not result.get("PHPSESSID"):
+    if host == "ebok.enea.pl":
+        if not result.get("EBOK_SESSION"):
+            raise ValueError("The eBOK session cookie is missing")
+        result = {"EBOK_SESSION": result["EBOK_SESSION"]}
+    elif not result.get("PHPSESSID"):
         raise ValueError("The Moja Enea PHPSESSID cookie is missing")
-    return result, user_agent
+    return result, user_agent, host

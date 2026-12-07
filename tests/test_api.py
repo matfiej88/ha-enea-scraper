@@ -98,8 +98,26 @@ class LoginTests(unittest.IsolatedAsyncioTestCase):
         client._session = FakeSession(responses)
         client._sso_cookies = {"PHPSESSID": "sso"}
         client._on_cookies_changed = None
+        client._ebok_session = None
+        client._on_ebok_session_changed = None
         client._is_logged_in = False
         return api, client
+
+    async def test_browser_ebok_session_can_log_in_directly(self):
+        api, client = self.client([FakeResponse(200)])
+        client._ebok_session = "browser-session"
+        client._session.cookie_jar.ebook = True
+        await client.async_login()
+        self.assertTrue(client._is_logged_in)
+        self.assertEqual(client._session.urls, ["https://ebok.enea.pl/dashboard"])
+
+    async def test_expired_ebok_session_requests_reauthentication(self):
+        api, client = self.client([FakeResponse(302, "/")])
+        client._ebok_session = "expired-session"
+        client._sso_cookies = {}
+        with self.assertRaises(api.EneaAuthError):
+            await client.async_login()
+        self.assertFalse(client._is_logged_in)
 
     async def test_signed_in_sso_is_exchanged_for_ebok_session(self):
         api, client = self.client([

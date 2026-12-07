@@ -3,7 +3,7 @@ import logging
 from .api import EneaApiClient
 from homeassistant.const import CONF_ID
 from homeassistant.helpers import entity_registry as er
-from .const import CONF_SSO_COOKIES, CONF_USER_AGENT
+from .const import CONF_EBOK_SESSION, CONF_SSO_COOKIES, CONF_USER_AGENT
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -15,11 +15,19 @@ def create_api_client_from_config_entry(config_entry, hass=None):
                 config_entry, data={**config_entry.data, CONF_SSO_COOKIES: cookies}
             )
 
+    def save_ebok_session(session):
+        if hass:
+            hass.config_entries.async_update_entry(
+                config_entry, data={**config_entry.data, CONF_EBOK_SESSION: session}
+            )
+
     return EneaApiClient(
         config_entry.data.get(CONF_SSO_COOKIES),
         config_entry.data.get(CONF_USER_AGENT),
         config_entry.data.get(CONF_ID),
         on_cookies_changed=save_cookies,
+        ebok_session=config_entry.data.get(CONF_EBOK_SESSION),
+        on_ebok_session_changed=save_ebok_session,
     )
 
 

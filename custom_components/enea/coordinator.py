@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import CONF_SSO_COOKIES, CONF_USER_AGENT, TIMEZONE
+from .const import CONF_EBOK_SESSION, CONF_SSO_COOKIES, CONF_USER_AGENT, TIMEZONE
 from .entity_utils import find_enea_sensor_entities
 from .utils import EneaDataFetcher
 from .api import EneaAuthError
@@ -31,7 +31,10 @@ class EneaDataUpdateCoordinator(DataUpdateCoordinator):
         today = datetime.datetime.now(TIMEZONE).date()
         end_date = today - timedelta(days=1)
         try:
-            if not self.config_entry.data.get(CONF_SSO_COOKIES) or not self.config_entry.data.get(CONF_USER_AGENT):
+            if not self.config_entry.data.get(CONF_USER_AGENT) or not (
+                self.config_entry.data.get(CONF_SSO_COOKIES)
+                or self.config_entry.data.get(CONF_EBOK_SESSION)
+            ):
                 raise EneaAuthError("Sign in to Moja Enea in a browser and provide its session")
             start_date, has_stats = await self._get_data_fetch_start_date(today)
             if start_date > end_date:

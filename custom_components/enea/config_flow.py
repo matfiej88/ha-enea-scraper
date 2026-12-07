@@ -4,7 +4,7 @@ import datetime
 from homeassistant import config_entries
 from homeassistant.const import CONF_ID
 from homeassistant.helpers import selector
-from .const import CONF_SSO_COOKIES, CONF_USER_AGENT, TIMEZONE
+from .const import CONF_EBOK_SESSION, CONF_SSO_COOKIES, CONF_USER_AGENT, TIMEZONE
 from .api import EneaApiClient
 from .session import parse_browser_session
 import logging
@@ -29,12 +29,19 @@ class EneaConfigFlow(config_entries.ConfigFlow, domain="enea"):
         errors = {}
         if user_input is not None:
             try:
-                cookies, user_agent = parse_browser_session(user_input["browser_curl"])
-                async with EneaApiClient(cookies, user_agent) as client:
+                cookies, user_agent, host = parse_browser_session(user_input["browser_curl"])
+                ebok_session = cookies.get("EBOK_SESSION") if host == "ebok.enea.pl" else None
+                sso_cookies = cookies if host == "moja.enea.pl" else {}
+                async with EneaApiClient(sso_cookies, user_agent, ebok_session=ebok_session) as client:
                     await client.async_login()
                     pod_id = await client.async_fetch_point_of_delivery_id()
-                    cookies = client.sso_cookies
-                data = {CONF_SSO_COOKIES: cookies, CONF_USER_AGENT: user_agent, CONF_ID: pod_id}
+                    sso_cookies = client.sso_cookies
+                    ebok_session = client.ebok_session
+                data = {CONF_USER_AGENT: user_agent, CONF_ID: pod_id}
+                if sso_cookies:
+                    data[CONF_SSO_COOKIES] = sso_cookies
+                if ebok_session:
+                    data[CONF_EBOK_SESSION] = ebok_session
                 if step_id == "reauth_confirm":
                     entry = self._get_reauth_entry()
                     # Preserve the selected delivery point for an existing entry.

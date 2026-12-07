@@ -22,7 +22,9 @@ class EneaDataFetcher:
             readings = await self.client.async_download_csv(current_date.strftime("%d.%m.%Y"))
             if not readings:
                 _LOGGER.warning("Enea has no readings for %s; it will be retried", current_date)
-                if fail_on_gap and seen_data:
+                # The most recent day is commonly delayed by Enea. Import the
+                # available history and retry that day in the next daily poll.
+                if fail_on_gap and seen_data and current_date < end_date:
                     raise ValueError(f"Missing Enea readings for {current_date}")
                 if stop_on_empty or seen_data:
                     break
