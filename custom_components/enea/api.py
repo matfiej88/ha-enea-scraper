@@ -169,7 +169,10 @@ class EneaApiClient:
         for _ in range(10):
             parsed = urlparse(url)
             if parsed.scheme != "https" or parsed.hostname not in ("ebok.enea.pl", "moja.enea.pl"):
-                raise EneaAuthError("Unexpected Enea login redirect")
+                # Do not log the URL: its path or query may carry credentials.
+                host = (parsed.hostname or "<missing>")[:253]
+                scheme = parsed.scheme if parsed.scheme in ("http", "https") else "other"
+                raise EneaAuthError(f"Unexpected Enea login redirect (scheme: {scheme}, host: {host})")
             if parsed.hostname == "moja.enea.pl":
                 visited_sso = True
             elif visited_sso and parsed.path == "/signin-oidc":

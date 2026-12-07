@@ -27,6 +27,18 @@ class BrowserSessionTests(unittest.TestCase):
         self.assertEqual(cookies["PHPSESSID"], "example")
         self.assertEqual(agent, "Mozilla/5.0 test")
 
+    def test_chrome_url_argument_and_flattened_line_continuations(self):
+        cookies, agent = module.parse_browser_session(
+            "curl --url 'https://moja.enea.pl/pl/Pulpit' \\   "
+            "-H 'Accept: text/html' \\   "
+            "-b 'CookieConsent={stamp:%27ABC+DEF/G==%27%2Cnecessary:true}; "
+            "kc_ctx=example%3D; PHPSESSID=example; TS0181a7ed=ignore' \\   "
+            "-H 'User-Agent: Mozilla/5.0 test'"
+        )
+        self.assertEqual(cookies["PHPSESSID"], "example")
+        self.assertEqual(cookies["kc_ctx"], "example%3D")
+        self.assertEqual(agent, "Mozilla/5.0 test")
+
     def test_bad_input_rejected(self):
         for command in (
             "curl 'https://evil.example/' -H 'Cookie: PHPSESSID=example' -A test",

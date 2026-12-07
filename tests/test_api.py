@@ -122,9 +122,11 @@ class LoginTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(client._is_logged_in)
 
     async def test_redirect_to_external_host_is_never_followed(self):
-        api, client = self.client([FakeResponse(302, "https://evil.example/steal")])
-        with self.assertRaises(api.EneaAuthError):
+        api, client = self.client([FakeResponse(302, "https://evil.example/secret-path?code=secret")])
+        with self.assertRaises(api.EneaAuthError) as error:
             await client.async_login()
+        self.assertIn("evil.example", str(error.exception))
+        self.assertNotIn("secret", str(error.exception))
         self.assertEqual(client._session.urls, [api.LOGIN_URL])
 
     async def test_sso_callback_must_contain_authorization_code(self):
